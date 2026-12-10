@@ -7,10 +7,14 @@ CONF=${CONF:-/etc/wireguard/$IFACE.conf}
 LOCK=${LOCK:-/run/home-watch.lock}
 STAMP=${STAMP:-/run/home-watch.last}
 LOG=${LOG:-/var/log/home-watch.log}
+SUID=${SUID:-$(id -u homesocks 2>/dev/null || echo 997)}
 exec 9>"$LOCK"
 flock -n 9 || exit 0
 ok() { curl -s -m 12 --socks5-hostname 127.0.0.1:1080 "$1" >/dev/null; }
-alive() { ok https://api.ipify.org || ok https://ifconfig.me; }
+# Chi coi la "song" khi traffic cua user homesocks THAT SU di qua duong ham (route dev $IFACE).
+# Neu route mat, proxy se thoat bang IP cua VPS: ipify van OK nhung movy chan (403) -> phai coi la loi.
+route_ok() { ip route get 1.1.1.1 uid "$SUID" 2>/dev/null | grep -q " dev $IFACE "; }
+alive() { route_ok && { ok https://api.ipify.org || ok https://ifconfig.me; }; }
 say() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 
 refresh_endpoint() {
@@ -33,6 +37,7 @@ refresh_endpoint() {
 }
 
 alive && exit 0
+say "alive that bai: route=[$(ip route get 1.1.1.1 uid "$SUID" 2>&1 | head -n1 | cut -c1-70)]"
 
 if refresh_endpoint; then
   sleep 5
@@ -47,6 +52,7 @@ say "socks loi -> khoi dong lai wg + socks"
 wg-quick down "$IFACE" 2>/dev/null
 wg-quick up "$IFACE" >> "$LOG" 2>&1
 pkill -f microsocks 2>/dev/null || true
-setsid /usr/local/bin/home-socks-up.sh >/dev/null 2>&1 < /dev/null &
+# 9>&- : dong fd khoa (9) de microsocks KHONG giu o khoa, neu khong cac lan chay sau luon thoat ngay
+setsid /usr/local/bin/home-socks-up.sh 9>&- >/dev/null 2>&1 < /dev/null &
 sleep 5
 if alive; then say "da phuc hoi"; else say "van loi"; fi
